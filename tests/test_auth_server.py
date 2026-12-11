@@ -4,6 +4,7 @@ import io
 import json
 import os
 import sys
+import tempfile
 import threading
 import unittest
 from http.client import HTTPConnection
@@ -29,12 +30,14 @@ for mod in [
 # Add pseg_auth to sys.path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "pseg_auth")))
 
+import auth_server
 from auth_server import (
     ALLOWED_RECAPTCHA_HOSTS,
     PsegAuthHandler,
     SafeRedirectHandler,
     download_recaptcha_audio,
     is_safe_recaptcha_url,
+    remove_legacy_cache_dirs,
 )
 
 
@@ -105,6 +108,57 @@ class TestSafeRedirectHandler(unittest.TestCase):
     def test_download_audio_untrusted_source_rejected(self):
         with self.assertRaises(ValueError):
             download_recaptcha_audio("http://evil.com/audio.mp3", "/tmp/test.mp3")
+
+
+class FakeOptions:
+    def __init__(self):
+        self.arguments = []
+        self.binary_location = None
+
+    def add_argument(self, arg):
+        self.arguments.append(arg)
+
+    def add_experimental_option(self, name, value):
+        pass
+
+
+class TestBrowserCache(unittest.TestCase):
+    def test_legacy_cache_dirs_removed_profile_data_kept(self):
+        with tempfile.TemporaryDirectory() as profile:
+            default = os.path.join(profile, "Default")
+            for name in ("Cache", "Code Cache", "Local Storage"):
+                os.makedirs(os.path.join(default, name, "sub"))
+            with open(os.path.join(default, "Cookies"), "w") as f:
+                f.write("cookie")
+
+            remove_legacy_cache_dirs(profile)
+
+            self.assertFalse(os.path.exists(os.path.join(default, "Cache")))
+            self.assertFalse(os.path.exists(os.path.join(default, "Code Cache")))
+            self.assertTrue(os.path.isdir(os.path.join(default, "Local Storage")))
+            self.assertTrue(os.path.isfile(os.path.join(default, "Cookies")))
+
+    def test_missing_profile_is_ignored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            remove_legacy_cache_dirs(os.path.join(tmp, "does_not_exist"))
+
+    def test_chromium_cache_kept_outside_profile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            profile = os.path.join(tmp, "profile")
+            cache = os.path.join(tmp, "cache")
+            with patch.object(auth_server, "PROFILE_DIR", profile), \
+                    patch.object(auth_server, "CACHE_DIR", cache), \
+                    patch.object(auth_server, "Options", FakeOptions), \
+                    patch.object(auth_server, "Service"), \
+                    patch.object(auth_server.webdriver, "Chrome") as chrome:
+                auth_server.init_driver()
+
+            args = chrome.call_args.kwargs["options"].arguments
+            self.assertIn(f"--user-data-dir={profile}", args)
+            self.assertIn(f"--disk-cache-dir={cache}", args)
+            self.assertIn(f"--disk-cache-size={auth_server.DISK_CACHE_SIZE}", args)
+            self.assertTrue(os.path.isdir(cache))
+            self.assertFalse(cache.startswith(profile))
 
 
 class TestAuthServerHttpHandlers(unittest.TestCase):

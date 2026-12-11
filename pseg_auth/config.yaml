@@ -12,3 +12,6 @@ boot: auto
 host_network: true
 options: {}
 schema: {}
+backup_exclude:
+  - "browser_data/Default/Cache"
+  - "browser_data/Default/Code Cache"

@@ -26,6 +26,17 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(me
 logger = logging.getLogger("pseg_auth_server")
 
 PROFILE_DIR = os.environ.get("PSEG_PROFILE_DIR", "/data/browser_data")
+# Chromium's HTTP and code caches go to a temporary folder instead of /data,
+# so they are not kept in Home Assistant backups.
+CACHE_DIR = os.environ.get(
+    "PSEG_CACHE_DIR", os.path.join(tempfile.gettempdir(), "pseg_browser_cache")
+)
+DISK_CACHE_SIZE = 50 * 1024 * 1024
+# Cache folders that older versions left in the profile
+LEGACY_CACHE_DIRS = (
+    os.path.join("Default", "Cache"),
+    os.path.join("Default", "Code Cache"),
+)
 PORT = int(os.environ.get("PORT", 8000))
 
 active_driver = None
@@ -150,8 +161,17 @@ def solve_recaptcha_if_present(driver):
     finally:
         driver.switch_to.default_content()
 
+def remove_legacy_cache_dirs(profile_dir=PROFILE_DIR):
+    """Delete cache folders that older versions stored inside the profile."""
+    for rel_path in LEGACY_CACHE_DIRS:
+        path = os.path.join(profile_dir, rel_path)
+        if os.path.isdir(path):
+            shutil.rmtree(path, ignore_errors=True)
+            logger.info("Removed old browser cache folder %s", path)
+
 def init_driver():
     os.makedirs(PROFILE_DIR, exist_ok=True)
+    os.makedirs(CACHE_DIR, exist_ok=True)
     opts = Options()
     opts.add_argument('--headless=new')
     opts.add_argument('--no-sandbox')
@@ -159,6 +179,8 @@ def init_driver():
     opts.add_argument('--disable-gpu')
     opts.add_argument('--window-size=1280,800')
     opts.add_argument(f'--user-data-dir={PROFILE_DIR}')
+    opts.add_argument(f'--disk-cache-dir={CACHE_DIR}')
+    opts.add_argument(f'--disk-cache-size={DISK_CACHE_SIZE}')
     opts.add_argument('--disable-blink-features=AutomationControlled')
     opts.add_experimental_option('excludeSwitches', ['enable-automation'])
     opts.add_experimental_option('useAutomationExtension', False)
@@ -530,5 +552,6 @@ class PsegAuthHandler(BaseHTTPRequestHandler):
 
 if __name__ == '__main__':
     logger.info("Starting PSEG Auth Server on port %d...", PORT)
+    remove_legacy_cache_dirs()
     server = HTTPServer(('0.0.0.0', PORT), PsegAuthHandler)
     server.serve_forever()
